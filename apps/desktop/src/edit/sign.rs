@@ -8,13 +8,14 @@ use reader_i18n::{Msg, msg, t};
 use super::markup::Tool;
 use crate::app::App;
 use reader_ops::edit::annots;
-use reader_ops::edit::sign::{self as engine, Signature};
+use reader_ops::edit::sign::{self as engine, Signature, plugin::{Handwriting, Plugin}};
 use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
+use std::sync::OnceLock;
 
 /// Dancing Script (SIL Open Font License 1.1, assets/DancingScript-OFL.txt): typed signatures'
 /// outlines. Only the outlines go into a document, never the font. The browser fetches it beside
@@ -83,6 +84,14 @@ pub use reader_view_core::icons::SIGN;
 /// is `#00254d`, which reads as black at a signature's stroke width).
 /// Each ink's name (in the current language when asked), its theme scale, and its step.
 const INKS: [(Msg, &str, u8); 2] = [(msg::COLOUR_BLACK, "ink", 12), (msg::COLOUR_BLUE, "blue", 11)];
+
+// A brush may use new names or any of the pad's translated colour names.
+fn brush_label(name: &str) -> &str {
+    [msg::SIGN_LIQUID, msg::SIGN_BLOOD, msg::SIGN_ZOMBIE_BLOOD, msg::COLOUR_BLUE, msg::COLOUR_PURPLE,
+        msg::COLOUR_YELLOW, msg::COLOUR_BLACK].into_iter()
+        .find(|m| m.english() == name).map_or(name, |m| m.text())
+}
+
 /// The drawing pad, in points, and where its line is.
 const PAD: [f32; 2] = [448.0, 160.0];
 const BASELINE: f32 = 124.0;
@@ -102,14 +111,30 @@ pub struct Saved {
     thumb: Option<Thumb>,
 }
 
+struct BrushPreview {
+    pixels: Pixels,
+    origin: [f32; 2],
+    moving: bool,
+}
+
 /// The New Signature dialog.
 #[derive(Default)]
 pub struct Create {
     /// 0 draw, 1 type, 2 image.
     pub mode: usize,
     pub strokes: Vec<Vec<[f32; 2]>>,
+    times: Vec<Vec<f64>>,
+    now: f64,
+    drawing: bool,
+    demo: Option<Demo>,
     image: Option<Signature>,
     pub ink: usize,
+    plugin: Option<Plugin>,
+    use_brush: bool,
+    pigment: usize,
+    // Coalesce pointer samples into one pass per frame; keep the result on unrelated redraws.
+    painted: OnceLock<reader_core::Result<BrushPreview>>,
+    swatches: Vec<OnceLock<Option<Pixels>>>,
     preview: Option<Thumb>,
     error: Option<String>,
 }
@@ -223,7 +248,15 @@ fn save(s: &mut App) {
         set_error(s, why.into());
         return;
     }
-    let Some(sig) = s.edit.sg.create.as_ref().and_then(|c| current(c, &s.edit.sg.text)) else { return };
+    let Some(c) = s.edit.sg.create.as_ref() else { return };
+    let sig = match current(c, &s.edit.sg.text) {
+        Some(Ok(sig)) => sig,
+        Some(Err(e)) => {
+            set_error(s, t::sign_cant_keep(e.to_string()));
+            return;
+        }
+        None => return,
+    };
     if s.dirs.is_none() && cfg!(feature = "fs") {
         set_error(s, t::sign_no_folder().into());
         return;
@@ -263,18 +296,110 @@ fn remove(s: &mut App, i: usize) {
 
 // ---- Making one ----
 
-fn current(c: &Create, typed: &TextEdit) -> Option<Signature> {
-    let ink = rgb(ink_color(c.ink));
+// Playback has its own pad so replaying or clearing it never discards a person's drawing.
+struct Demo {
+    start: f64,
+    hand: Handwriting,
+    visible: Vec<Vec<[f32; 2]>>,
+}
+
+fn play_demo(s: &mut App, tx: &mut Tx) {
+    let Some(c) = s.edit.sg.create.as_mut() else { return };
+    // Leave time to move the pointer clear of the recording.
+    let start = tx.clock() + 0.45;
+    let Some(plugin) = c.plugin.as_ref() else { return };
+    let hand = match plugin.demo() {
+        Ok(Some(hand)) => hand,
+        Ok(None) => return,
+        Err(e) => {
+            c.error = Some(e.to_string());
+            return;
+        }
+    };
+    // Leave the plugin's clock intact for replay, physics and saving.
+    c.demo = Some(Demo { start, hand, visible: Vec::new() });
+    c.use_brush = true;
+    c.drawing = false;
+    c.error = None;
+    c.painted.take();
+    tx.wake_at(start);
+}
+
+impl Demo {
+    // Reveal the full path between frames. The event times stay the same on a late frame.
+    fn advance(&mut self, now: f64, drawing: &mut bool, tx: &mut Tx) -> bool {
+        let now = now - self.start;
+        let mut changed = false;
+        for (i, times) in self.hand.times.iter().enumerate() {
+            if now < times[0] {
+                tx.wake_at(self.start + times[0]);
+                break;
+            }
+            let line = &self.hand.lines[i];
+            if i == self.visible.len() {
+                self.visible.push(Vec::with_capacity(line.len()));
+            }
+            let shown = &mut self.visible[i];
+            let n = times.partition_point(|t| *t <= now);
+            if n > shown.len() {
+                shown.extend_from_slice(&line[shown.len()..n]);
+                *drawing = n < line.len();
+                changed = true;
+            }
+            if n < line.len() {
+                tx.wake_after(std::time::Duration::ZERO);
+                break;
+            }
+        }
+        changed
+    }
+}
+
+/// A brush can keep animating between strokes and after the last lift. Stop waking the
+/// window as soon as the renderer reports a fully settled frame.
+pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let Some(c) = s.edit.sg.create.as_mut() else { return false };
+    if c.mode != 0 {
+        return false;
+    }
+    c.now = now;
+    let changed = c.demo.as_mut().is_some_and(|d| d.advance(now, &mut c.drawing, tx));
+    let moving = c.use_brush && c.painted.get().is_some_and(|res| res.as_ref().is_ok_and(|w| w.moving));
+    if changed || moving {
+        c.painted.take();
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    changed || moving
+}
+
+impl Create {
+    fn stop_demo(&mut self) {
+        if self.demo.take().is_some() {
+            self.painted.take();
+            self.drawing = false;
+        }
+    }
+}
+
+fn current(c: &Create, typed: &TextEdit) -> Option<reader_core::Result<Signature>> {
+    let ink = ink_rgb(c.ink);
+    // Save the full autograph even if Save was pressed during playback.
+    let strokes = c.demo.as_ref().map_or(&c.strokes, |demo| &demo.hand.lines);
     match c.mode {
-        0 => engine::drawn(&c.strokes, STROKE, ink).ok(),
-        1 => engine::typed(&typed.text, font()?, ink).ok(),
-        _ => c.image.clone(),
+        0 if c.use_brush => {
+            let brush = c.plugin.as_ref()?;
+            let times = c.demo.as_ref().map_or(&c.times, |d| &d.hand.times);
+            Some(brush.signature(strokes, times, brush.color(c.pigment)))
+        }
+        0 => Some(engine::drawn(strokes, STROKE, ink)),
+        1 => Some(engine::typed(&typed.text, font()?, ink)),
+        _ => c.image.clone().map(Ok),
     }
 }
 
 fn ready(c: &Create, typed: &TextEdit) -> bool {
     match c.mode {
-        0 => !c.strokes.is_empty(),
+        0 => c.demo.is_some() || !c.strokes.is_empty(),
         1 => !typed.text.trim().is_empty(),
         _ => c.image.is_some(),
     }
@@ -290,7 +415,7 @@ fn set_error(s: &mut App, e: String) {
 fn refresh(s: &mut App) {
     let scale = s.scale.max(1.0);
     let Some(c) = s.edit.sg.create.as_ref() else { return };
-    let preview = if c.mode == 0 { None } else { current(c, &s.edit.sg.text).and_then(|sig| thumb(&sig, 96.0, scale)) };
+    let preview = if c.mode == 0 { None } else { current(c, &s.edit.sg.text).and_then(Result::ok).and_then(|sig| thumb(&sig, 96.0, scale)) };
     if let Some(c) = s.edit.sg.create.as_mut() {
         c.preview = preview;
     }
@@ -301,24 +426,54 @@ fn open_create(s: &mut App) {
     load_font();
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = None;
-    s.edit.sg.create = Some(Create::default());
+    let mut c = Create::default();
+    #[cfg(all(target_arch = "wasm32", feature = "liquid-ink"))]
+    let plugin = Plugin::linked(reader_liquid_ink::brush, reader_liquid_ink::render).map(Some);
+    #[cfg(not(all(target_arch = "wasm32", feature = "liquid-ink")))]
+    let plugin = Plugin::open();
+    match plugin {
+        Ok(Some(plugin)) => {
+            c.swatches.resize_with(plugin.brush.colors.len(), OnceLock::new);
+            c.plugin = Some(plugin);
+        }
+        Ok(None) => {}
+        Err(e) => c.error = Some(e.to_string()),
+    }
+    s.edit.sg.create = Some(c);
     s.edit.sg.text = TextEdit::new("");
 }
 
-fn draw(s: &mut App, d: &Drag) {
+fn draw(s: &mut App, d: &Drag, tx: &mut Tx) {
     let Some(c) = s.edit.sg.create.as_mut() else { return };
+    let now = tx.clock();
     let p = [d.x.clamp(1.0, PAD[0] - 1.0), d.y.clamp(1.0, PAD[1] - 1.0)];
     match d.phase {
-        Phase::Down => c.strokes.push(vec![p]),
-        Phase::Move => {
-            if let Some(st) = c.strokes.last_mut()
-                && st.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1.5)
-            {
+        Phase::Down => {
+            c.stop_demo();
+            c.strokes.push(vec![p]);
+            c.times.push(vec![now]);
+        }
+        Phase::Move | Phase::Up => {
+            let (Some(st), Some(times)) = (c.strokes.last_mut(), c.times.last_mut()) else { return };
+            if st.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1.5) {
                 st.push(p);
+                times.push(now);
+            } else if matches!(d.phase, Phase::Move) {
+                return;
             }
         }
-        Phase::Up => {}
     }
+    // Record the lift even when the pointer stayed at the final point.
+    c.drawing = !matches!(d.phase, Phase::Up);
+    if !c.drawing && let Some(times) = c.times.last_mut() {
+        times.push(now);
+    }
+    c.now = now;
+    if c.use_brush {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    c.error = None;
+    c.painted.take();
 }
 
 fn choose_image(_s: &mut App, tx: &mut Tx) {
@@ -598,16 +753,32 @@ fn pad(c: &Create, k: &Kit) -> El {
     let mut p = paper_box("sign-pad", k).size(PAD[0], PAD[1]);
     if c.mode == 0 {
         p = p.child(el().absolute(24.0, BASELINE).size(PAD[0] - 48.0, 1.0).fill(paper.c.border_base));
-        let color = ink_color(c.ink);
-        let mut shape = Drawn::new();
-        for st in &c.strokes {
-            shape = if st.len() == 1 { shape.line(st[0], st[0], STROKE, LineCap::Round, color) } else { shape.stroke(st.clone(), STROKE, color) };
-        }
-        p = p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]));
-        if c.strokes.is_empty() {
+        let strokes = c.demo.as_ref().map_or(&c.strokes, |demo| &demo.visible);
+        if strokes.is_empty() {
             p = p.child(text(t::sign_here()).font(k.ty.small).color(paper.c.text_faint).absolute(24.0, BASELINE + 6.0));
+        } else if c.use_brush && let Some(plugin) = &c.plugin {
+            const SCALE: f32 = 2.0;
+            let patch = c.painted.get_or_init(|| {
+                let times = c.demo.as_ref().map_or(&c.times, |d| &d.hand.times);
+                let now = c.demo.as_ref().map_or(c.now, |demo| c.now - demo.start);
+                let im = plugin.render(strokes, times, Some(now), c.drawing, plugin.color(c.pigment), SCALE)?;
+                let pixels = Pixels::new();
+                pixels.set(im.width, im.height, im.rgba);
+                Ok(BrushPreview { pixels, origin: im.origin, moving: im.moving })
+            });
+            if let Ok(BrushPreview { pixels, origin: [x, y], .. }) = patch {
+                let (w, h) = pixels.size();
+                p = p.clip_rounded(k.radius.md).child(el().absolute(*x, *y).size(w as f32 / SCALE, h as f32 / SCALE).pixels(pixels));
+            }
+        } else {
+            let color = ink_color(c.ink);
+            let mut shape = Drawn::new();
+            for st in strokes {
+                shape = if st.len() == 1 { shape.line(st[0], st[0], STROKE, LineCap::Round, color) } else { shape.stroke(st.clone(), STROKE, color) };
+            }
+            p = p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]));
         }
-        return p.label(t::sign_pad()).cursor(Cursor::Crosshair).on_drag(|s: &mut App, d: &mut Drag, _tx: &mut Tx| draw(s, d));
+        return p.label(t::sign_pad()).cursor(Cursor::Crosshair).on_drag(|s: &mut App, d: &mut Drag, tx: &mut Tx| draw(s, d, tx));
     }
     match &c.preview {
         Some(t) => {
@@ -621,25 +792,54 @@ fn pad(c: &Create, k: &Kit) -> El {
     }
 }
 
+// A brush's appearance can differ from its flat RGB colour. Render a dot once per swatch.
+fn brush_swatch(c: &Create, plugin: &Plugin, i: usize, k: &Kit) -> El {
+    let pixels = c.swatches[i].get_or_init(|| {
+        let im = plugin.render(&[vec![[0.0, 0.0]]], &[], None, false, plugin.color(i), 3.0).ok()?;
+        let pixels = Pixels::new();
+        pixels.set(im.width, im.height, im.rgba);
+        Some(pixels)
+    });
+    if let Some(pixels) = pixels {
+        el().size(20.0, 20.0).center().child(el().size(34.0, 34.0).pixels(pixels))
+    } else {
+        let [r, g, b] = plugin.brush.colors[i].1;
+        super::markup::swatch(Color::srgb_u8(r, g, b), 20.0, k)
+    }
+}
+
 fn inks(c: &Create, k: &Kit) -> El {
-    row().gap(6.0).role("radiogroup").label(t::sign_ink()).children((0..INKS.len()).map(|i| {
-        let on = i == c.ink;
+    let brush = c.plugin.as_ref().filter(|_| c.mode == 0 && c.use_brush);
+    let count = brush.map_or(INKS.len(), |p| p.brush.colors.len());
+    let active = brush.is_some();
+    row().gap(6.0).focus_group().role("radiogroup").label(t::sign_ink()).children((0..count).map(|i| {
+        let (label, swatch, on) = if let Some(plugin) = brush {
+            (brush_label(&plugin.brush.colors[i].0), brush_swatch(c, plugin, i, k), i == c.pigment)
+        } else {
+            (INKS[i].0.text(), super::markup::swatch(ink_color(i), 16.0, k), i == c.ink)
+        };
         let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
         el().key(format!("sign-ink-{i}"))
             .role("radio")
-            .label(INKS[i].0.text())
-            .help(INKS[i].0.text())
+            .label(label)
+            .help(label)
+            .focus_selected(on)
             .checked(on)
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
             .padding(2.0)
-            .radius(12.0)
+            .radius(14.0)
             .border(2.0, ring)
-            .child(super::markup::swatch(ink_color(i), 16.0, k))
+            .child(swatch)
             .on_press(move |s: &mut App| {
                 if let Some(c) = s.edit.sg.create.as_mut() {
-                    c.ink = i;
+                    if active {
+                        c.pigment = i;
+                        c.painted.take();
+                    } else {
+                        c.ink = i;
+                    }
                 }
                 refresh(s);
             })
@@ -650,6 +850,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(c) = &s.edit.sg.create else { return };
     let modes = SegmentedControl::new(&[t::sign_draw(), t::sign_type(), t::sign_image()], Some(c.mode)).width(Some(PAD[0])).label(t::sign_from()).on_pick(|s: &mut App, i, tx: &mut Tx| {
         if let Some(c) = s.edit.sg.create.as_mut() {
+            c.stop_demo();
             (c.mode, c.error) = (i, None);
         }
         refresh(s);
@@ -663,20 +864,43 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(input.build(k).key("sign-text"));
     }
     body = body.child(pad(c, k));
-    let mut tools = row().w_full().center_y().justify_between();
+    let mut tools = row().w_full().min_h(28.0).center_y().justify_between();
+    let brush = c.plugin.as_ref().filter(|_| c.mode == 0);
+    if let Some(plugin) = brush {
+        tools = tools.child(Switch::new(c.use_brush).label(brush_label(&plugin.brush.name)).on_toggle(|s: &mut App| {
+            if let Some(c) = s.edit.sg.create.as_mut() {
+                c.use_brush = !c.use_brush;
+                c.painted.take();
+                c.error = None;
+            }
+        }).build(crate::chrome::switch_kit(k.dark)).key("sign-brush"));
+    }
     tools = if c.mode == 2 { tools.child(text(t::sign_image_note()).font(k.ty.small).color(k.c.text_muted)) } else { tools.child(inks(c, k)) };
     tools = match c.mode {
-        0 if !c.strokes.is_empty() => tools.child(Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
-            if let Some(c) = s.edit.sg.create.as_mut() {
-                c.strokes.clear();
-            }
-        }).build(k).key("sign-clear")),
+        0 => {
+            // Keep the translated button's full width when empty so ink swatches stay put.
+            let clear = Button::new(t::clear()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
+                if let Some(c) = s.edit.sg.create.as_mut() {
+                    if c.demo.is_some() {
+                        c.stop_demo();
+                    } else {
+                        c.strokes.clear();
+                        c.times.clear();
+                    }
+                    c.drawing = false;
+                    c.painted.take();
+                    c.error = None;
+                }
+            }).build(k).key("sign-clear");
+            tools.child(if c.demo.is_some() || !c.strokes.is_empty() { clear } else { clear.inert().opacity(0.0) })
+        }
         2 => tools.child(Button::new(t::sign_choose_image()).variant(ButtonVariant::Outline).on_press(choose_image).build(k).key("sign-image")),
         _ => tools,
     };
     body = body.child(tools);
-    if let Some(e) = &c.error {
-        body = body.child(crate::chrome::inline_error("sign-error", e.clone(), k).w_full());
+    let preview_error = c.painted.get().and_then(|r| r.as_ref().err()).filter(|_| brush.is_some() && c.use_brush);
+    if let Some(e) = c.error.clone().or_else(|| preview_error.map(ToString::to_string)) {
+        body = body.child(crate::chrome::inline_error("sign-error", e, k).w_full());
     }
     let foot = row()
         .w_full()
@@ -684,6 +908,8 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .center_y()
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
+        .children(brush.is_some_and(|p| p.brush.demo.is_some()).then(|| Button::new(t::sign_demo()).variant(ButtonVariant::Outline)
+            .icon(&crate::media::PLAY).on_press(play_demo).build(k).key("sign-demo")))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sg.create = None).build(k).key("sign-cancel"))
         .child(Button::new(t::sign_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("sign-save"));
     Dialog::new("signature", t::sign_new_title()).close_button(false)
@@ -746,7 +972,7 @@ mod tests {
 
         // Drawn blue signature: sRGB colour propagates into PDF appearance and rendered pixels.
         let draw_blue = Create { mode: 0, strokes: strokes.clone(), ink: 1, ..Default::default() };
-        let sig_draw_blue = current(&draw_blue, &typed).expect("drawn blue signature");
+        let sig_draw_blue = current(&draw_blue, &typed).expect("drawn blue signature").expect("valid blue ink");
         assert_eq!(sig_draw_blue.color, blue);
         let (_, _, rgba) = engine::render(&sig_draw_blue, 72).expect("render drawn blue");
         let (_, bluest) = darkest_and_bluest(&rgba);
@@ -754,7 +980,7 @@ mod tests {
 
         // Drawn black signature stays neutral dark.
         let draw_black = Create { mode: 0, strokes, ink: 0, ..Default::default() };
-        let sig_draw_black = current(&draw_black, &typed).expect("drawn black signature");
+        let sig_draw_black = current(&draw_black, &typed).expect("drawn black signature").expect("valid black ink");
         assert_eq!(sig_draw_black.color, black);
         let (_, _, rgba_k) = engine::render(&sig_draw_black, 72).expect("render drawn black");
         let (darkest, _) = darkest_and_bluest(&rgba_k);
@@ -763,6 +989,7 @@ mod tests {
         // Typed blue signature also renders blue when font is available.
         let type_blue = Create { mode: 1, ink: 1, ..Default::default() };
         if let Some(sig_type_blue) = current(&type_blue, &typed) {
+            let sig_type_blue = sig_type_blue.expect("typed blue signature");
             assert_eq!(sig_type_blue.color, blue);
             let (_, _, rgba_t) = engine::render(&sig_type_blue, 72).expect("render typed blue");
             let (_, bluest_t) = darkest_and_bluest(&rgba_t);

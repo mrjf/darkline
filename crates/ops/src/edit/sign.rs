@@ -11,6 +11,8 @@ use reader_core::Result;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
 
+pub mod plugin;
+
 /// A path segment, in the signature's box (points, y down).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Seg {
@@ -201,17 +203,20 @@ pub fn image(name: &str, bytes: &[u8]) -> Result<Signature> {
     for y in y0..y1 {
         crop.extend_from_slice(&rgba[(y * w + x0) * 4..(y * w + x1) * 4]);
     }
+    // Drawn at 150 dpi as a starting size.
+    rgba_signature(cw as u32, ch as u32, &crop, 72.0 / 150.0)
+}
+
+fn rgba_signature(w: u32, h: u32, rgba: &[u8], points_per_pixel: f32) -> Result<Signature> {
     let mut png = Vec::new();
     {
-        let mut e = png::Encoder::new(&mut png, cw as u32, ch as u32);
+        let mut e = png::Encoder::new(&mut png, w, h);
         e.set_color(png::ColorType::Rgba);
         e.set_depth(png::BitDepth::Eight);
         let mut wr = e.write_header().map_err(|e| invalid(e.to_string()))?;
-        wr.write_image_data(&crop).map_err(|e| invalid(e.to_string()))?;
+        wr.write_image_data(rgba).map_err(|e| invalid(e.to_string()))?;
     }
-    // Drawn at 150 dpi as a starting size.
-    let k = 72.0 / 150.0;
-    Ok(Signature { ink: Ink::Image { png }, size: [cw as f32 * k, ch as f32 * k], color: [0.0; 3] })
+    Ok(Signature { ink: Ink::Image { png }, size: [w as f32 * points_per_pixel, h as f32 * points_per_pixel], color: [0.0; 3] })
 }
 
 /// The paper's colour under each pixel: in 32-pixel blocks, the mean of the lightest fifth (ink
