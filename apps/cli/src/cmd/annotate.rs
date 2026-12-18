@@ -729,7 +729,7 @@ pub struct AnnotateSignArgs {
     #[arg(long, value_name = "X,Y;X,Y")]
     pub strokes: Option<String>,
     /// Render strokes with the installed signature brush (READER_SIGNATURE_PLUGIN).
-    #[arg(long)]
+    #[arg(long, visible_alias = "liquid")]
     pub brush: bool,
     /// Use the installed signature brush’s timed demo.
     #[arg(long, conflicts_with_all = ["strokes", "image", "typed"])]
@@ -740,7 +740,7 @@ pub struct AnnotateSignArgs {
     /// The font a typed signature is set in.
     #[arg(long, value_name = "PATH")]
     pub font_file: Option<String>,
-    /// Its colour: a name, #rrggbb or one of the selected brush’s colours.
+    /// Its colour: a name, #rrggbb or a brush colour such as blood or zombie-blood.
     #[arg(long)]
     pub color: Option<String>,
 }
@@ -839,7 +839,12 @@ fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
     let preset = plugin.as_ref().and_then(|p| {
         let Some(name) = a.color.as_deref() else { return Some(p.color(0)) };
         let name = name.to_ascii_lowercase().replace('-', " ");
-        p.brush.colors.iter().position(|(s, _)| s.eq_ignore_ascii_case(&name)).map(|i| p.color(i))
+        let name = match name.as_str() {
+            "blood red" => "blood",
+            "neon green" => "zombie blood",
+            name => name,
+        };
+        p.brush.colors.iter().position(|(s, _)| s.eq_ignore_ascii_case(name)).map(|i| p.color(i))
     });
     let color = match preset {
         Some(c) => c,

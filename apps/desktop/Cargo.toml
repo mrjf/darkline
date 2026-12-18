@@ -20,6 +20,8 @@ path = "src/main.rs"
 # Everything a desktop has. The browser build (scripts/web.sh) turns off what a browser
 # can't do: `--no-default-features`.
 default = ["gpu", "threads", "fs", "system-fonts", "ocr-native", "printing", "scanner", "agents", "updates"]
+# A browser cannot launch an external signature brush. Opt in to linking it.
+liquid-ink = ["dep:reader-liquid-ink"]
 # The optional GPU page renderer, switched on at run time (`READER_GPU=1`, see src/gpu.rs).
 gpu = ["dep:reader-render-gpu", "dep:blake3"]
 # A pseudo-language beside the real ones (accented, longer), to find words that are cut short.
@@ -123,6 +125,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750
 # and launch queue, through pwa.js (src/pwa.rs): the versions Rune uses.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 reader-mobile-view = { path = "../../crates/mobile-view" }
+reader-liquid-ink = { path = "../../plugins/liquid-ink", optional = true }
 wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"

@@ -2854,6 +2854,7 @@ dependencies = [
  "reader-export",
  "reader-i18n",
  "reader-js",
+ "reader-liquid-ink",
  "reader-log",
  "reader-mcp",
  "reader-mobile-view",
@@ -2949,6 +2950,15 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "reader-liquid-ink"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "kurbo",
+ "reader-signature-plugin",
 ]
 
 [[package]]

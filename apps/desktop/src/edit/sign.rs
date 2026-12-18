@@ -87,7 +87,8 @@ const INKS: [(Msg, &str, u8); 2] = [(msg::COLOUR_BLACK, "ink", 12), (msg::COLOUR
 
 // A brush may use new names or any of the pad's translated colour names.
 fn brush_label(name: &str) -> &str {
-    [msg::COLOUR_BLUE, msg::COLOUR_PURPLE, msg::COLOUR_YELLOW, msg::COLOUR_BLACK].into_iter()
+    [msg::SIGN_LIQUID, msg::SIGN_BLOOD, msg::SIGN_ZOMBIE_BLOOD, msg::COLOUR_BLUE, msg::COLOUR_PURPLE,
+        msg::COLOUR_YELLOW, msg::COLOUR_BLACK].into_iter()
         .find(|m| m.english() == name).map_or(name, |m| m.text())
 }
 
@@ -426,7 +427,11 @@ fn open_create(s: &mut App) {
     s.edit.sg.menu_open = false;
     s.edit.sg.placing = None;
     let mut c = Create::default();
-    match Plugin::open() {
+    #[cfg(all(target_arch = "wasm32", feature = "liquid-ink"))]
+    let plugin = Plugin::linked(reader_liquid_ink::brush, reader_liquid_ink::render).map(Some);
+    #[cfg(not(all(target_arch = "wasm32", feature = "liquid-ink")))]
+    let plugin = Plugin::open();
+    match plugin {
         Ok(Some(plugin)) => {
             c.swatches.resize_with(plugin.brush.colors.len(), OnceLock::new);
             c.plugin = Some(plugin);
