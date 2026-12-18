@@ -506,6 +506,7 @@ sign-pad = 签名板
 sign-typed-empty = 您的姓名，用作签名
 sign-image-empty = 浅色纸张上的签名照片或扫描件
 sign-ink = 墨水
+sign-demo = 演示
 sign-name = 姓名
 sign-your-name = 您的姓名
 sign-image-note = 纸张会被去除，仅放置墨水。

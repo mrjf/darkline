@@ -568,6 +568,7 @@ sign-pad = Zone de signature
 sign-typed-empty = Votre nom, en guise de signature
 sign-image-empty = Une photo ou une numérisation de votre signature sur papier clair
 sign-ink = Encre
+sign-demo = Démo
 sign-name = Nom
 sign-your-name = Votre nom
 sign-image-note = Le papier est retiré ; seule l’encre est placée.

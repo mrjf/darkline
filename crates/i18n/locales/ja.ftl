@@ -506,6 +506,7 @@ sign-pad = 署名パッド
 sign-typed-empty = 署名としての名前
 sign-image-empty = 白い紙に書いた署名の写真またはスキャン
 sign-ink = インク
+sign-demo = デモ
 sign-name = 名前
 sign-your-name = 名前
 sign-image-note = 紙は取り除かれ、インクだけが配置されます。

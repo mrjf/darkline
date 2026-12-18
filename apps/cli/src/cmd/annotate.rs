@@ -728,13 +728,19 @@ pub struct AnnotateSignArgs {
     /// Drawn strokes: `x,y;x,y|...` (a stroke per `|`).
     #[arg(long, value_name = "X,Y;X,Y")]
     pub strokes: Option<String>,
+    /// Render strokes with the installed signature brush (READER_SIGNATURE_PLUGIN).
+    #[arg(long)]
+    pub brush: bool,
+    /// Use the installed signature brush’s timed demo.
+    #[arg(long, conflicts_with_all = ["strokes", "image", "typed"])]
+    pub demo: bool,
     /// A signature image (PNG or JPEG), its paper taken out.
     #[arg(long, value_name = "FILE")]
     pub image: Option<String>,
     /// The font a typed signature is set in.
     #[arg(long, value_name = "PATH")]
     pub font_file: Option<String>,
-    /// Its colour: a name or #rrggbb.
+    /// Its colour: a name, #rrggbb or one of the selected brush’s colours.
     #[arg(long)]
     pub color: Option<String>,
 }
@@ -816,11 +822,29 @@ static SIGNATURE_FONT: &[u8] = include_bytes!("../../../desktop/assets/DancingSc
 
 fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
     let rect = box_of(&a.rect, "--box")?;
-    let given = [a.typed.is_some(), a.strokes.is_some(), a.image.is_some()].iter().filter(|x| **x).count();
+    let given = [a.typed.is_some(), a.strokes.is_some(), a.image.is_some(), a.demo].iter().filter(|x| **x).count();
     if given != 1 {
-        return Err(Fail::usage("say what the signature is: --typed NAME, --strokes X,Y;X,Y or --image FILE"));
+        return Err(Fail::usage("say what the signature is: --typed NAME, --strokes X,Y;X,Y, --demo or --image FILE"));
     }
-    let color = a.color.as_deref().map(rgb).transpose()?.flatten().unwrap_or([0.05, 0.1, 0.35]).map(|c| c as f32);
+    if a.brush && a.strokes.is_none() && !a.demo {
+        return Err(Fail::usage("--brush needs --strokes or --demo"));
+    }
+    let plugin = if a.brush || a.demo {
+        Some(sign::plugin::Plugin::open().map_err(Fail::from)?.ok_or_else(|| {
+            Fail::usage("set READER_SIGNATURE_PLUGIN to the absolute path of a trusted signature brush")
+        })?)
+    } else {
+        None
+    };
+    let preset = plugin.as_ref().and_then(|p| {
+        let Some(name) = a.color.as_deref() else { return Some(p.color(0)) };
+        let name = name.to_ascii_lowercase().replace('-', " ");
+        p.brush.colors.iter().position(|(s, _)| s.eq_ignore_ascii_case(&name)).map(|i| p.color(i))
+    });
+    let color = match preset {
+        Some(c) => c,
+        None => a.color.as_deref().map(rgb).transpose()?.flatten().unwrap_or([0.05, 0.1, 0.35]).map(|c| c as f32),
+    };
     let sig = if let Some(name) = &a.typed {
         let font: std::borrow::Cow<'_, [u8]> = match &a.font_file {
             Some(path) => {
@@ -830,8 +854,13 @@ fn annotate_sign(a: &AnnotateSignArgs, g: &Global) -> Result<(), Fail> {
             None => std::borrow::Cow::Borrowed(SIGNATURE_FONT),
         };
         sign::typed(name, &font, color).map_err(Fail::from)?
+    } else if a.demo {
+        let p = plugin.as_ref().ok_or_else(|| Fail::usage("no signature brush installed"))?;
+        let hand = p.brush.demo.as_ref().ok_or_else(|| Fail::usage("this brush has no demo"))?;
+        p.signature(&hand.lines, &hand.times, color).map_err(Fail::from)?
     } else if let Some(strokes) = &a.strokes {
-        sign::drawn(&strokes_of(strokes)?, 2.5, color).map_err(Fail::from)?
+        let lines = strokes_of(strokes)?;
+        if let Some(p) = plugin { p.signature(&lines, &[], color) } else { sign::drawn(&lines, 2.5, color) }.map_err(Fail::from)?
     } else {
         let path = a.image.as_deref().unwrap_or_default();
         crate::confine::read(path)?;

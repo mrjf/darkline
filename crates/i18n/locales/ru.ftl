@@ -570,6 +570,7 @@ sign-pad = Поле для подписи
 sign-typed-empty = Ваше имя в виде подписи
 sign-image-empty = Фото или скан вашей подписи на светлой бумаге
 sign-ink = Чернила
+sign-demo = Демо
 sign-name = Имя
 sign-your-name = Ваше имя
 sign-image-note = Бумага убирается: на страницу помещаются только чернила.

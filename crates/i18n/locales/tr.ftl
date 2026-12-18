@@ -537,6 +537,7 @@ sign-pad = İmza alanı
 sign-typed-empty = Adınız, imza olarak
 sign-image-empty = Açık kâğıda atılmış imzanızın fotoğrafı veya taraması
 sign-ink = Mürekkep
+sign-demo = Demo
 sign-name = Ad
 sign-your-name = Adınız
 sign-image-note = Kâğıt çıkarılır; yalnızca mürekkep yerleştirilir.

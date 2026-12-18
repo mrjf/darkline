@@ -3036,6 +3036,7 @@ dependencies = [
  "png",
  "rayon",
  "reader-core",
+ "reader-signature-plugin",
  "rustc-hash 2.1.3",
  "schemars",
  "self_cell",
@@ -3102,6 +3103,14 @@ dependencies = [
  "windows-numerics",
  "windows-registry",
  "zstd",
+]
+
+[[package]]
+name = "reader-signature-plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

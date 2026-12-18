@@ -112,6 +112,16 @@ EOF
 # Ad hoc, as Deadbolt's and Hex's build jobs sign: the Release workflow's sign-macos job signs
 # with the Developer ID when it has one (.github/release/sign-macos.sh).
 IDENTITY=${READER_CODESIGN_IDENTITY:--}
+# Optional trusted signature brush. Sign the helper before its enclosing bundle.
+if [ -n "${BUNDLE_SIGNATURE_PLUGIN:-}" ]; then
+  mkdir -p "$APP/Contents/PlugIns"
+  install -m 755 "$BUNDLE_SIGNATURE_PLUGIN" "$APP/Contents/PlugIns/Signature"
+  if [ "$IDENTITY" = - ]; then
+    codesign --force --sign - "$APP/Contents/PlugIns/Signature" >&2
+  else
+    codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/PlugIns/Signature" >&2
+  fi
+fi
 if [ "$IDENTITY" = - ]; then
   codesign --force --sign - "$APP" >&2
 else

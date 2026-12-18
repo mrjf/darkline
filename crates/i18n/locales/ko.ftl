@@ -506,6 +506,7 @@ sign-pad = 서명 패드
 sign-typed-empty = 서명으로 사용할 이름
 sign-image-empty = 밝은 종이에 쓴 서명을 찍은 사진 또는 스캔본
 sign-ink = 잉크
+sign-demo = 데모
 sign-name = 이름
 sign-your-name = 이름
 sign-image-note = 종이는 제거되고 잉크만 배치됩니다.

@@ -552,6 +552,7 @@ sign-pad = Signaturfeld
 sign-typed-empty = Name als Signatur
 sign-image-empty = Ein Foto oder Scan der Signatur auf hellem Papier
 sign-ink = Tinte
+sign-demo = Demo
 sign-name = Name
 sign-your-name = Name
 sign-image-note = Das Papier wird entfernt; nur die Tinte wird platziert.

@@ -609,6 +609,7 @@ sign-pad = لوحة التوقيع
 sign-typed-empty = اسمك، على هيئة توقيع
 sign-image-empty = صورة أو مسح ضوئي لتوقيعك على ورق فاتح
 sign-ink = الحبر
+sign-demo = عرض توضيحي
 sign-name = الاسم
 sign-your-name = اسمك
 sign-image-note = تُزال الورقة؛ ويوضع الحبر فقط.

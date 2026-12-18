@@ -506,6 +506,7 @@ sign-pad = Area tanda tangan
 sign-typed-empty = Nama Anda, sebagai tanda tangan
 sign-image-empty = Foto atau pindaian tanda tangan Anda di kertas terang
 sign-ink = Tinta
+sign-demo = Demo
 sign-name = Nama
 sign-your-name = Nama Anda
 sign-image-note = Kertas dihilangkan; hanya tinta yang ditempatkan.

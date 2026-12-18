@@ -568,6 +568,7 @@ sign-pad = Área de firma
 sign-typed-empty = Tu nombre, como firma
 sign-image-empty = Una foto o un escaneo de tu firma sobre papel claro
 sign-ink = Tinta
+sign-demo = Demo
 sign-name = Nombre
 sign-your-name = Tu nombre
 sign-image-note = Se quita el papel; solo se coloca la tinta.

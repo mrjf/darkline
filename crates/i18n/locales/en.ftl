@@ -970,6 +970,7 @@ sign-typed-empty = Your name, as a signature
 sign-image-empty = A photo or scan of your signature on light paper
 # The ink colour choice, as the screen reader names it.
 sign-ink = Ink
+sign-demo = Demo
 sign-name = Name
 sign-your-name = Your name
 sign-image-note = The paper is taken out; only the ink is placed.
